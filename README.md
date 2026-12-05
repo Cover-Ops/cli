@@ -18,6 +18,11 @@ Sizes your organisation doesn't run yet are reported as unpriced, never guessed.
 ## GitHub Action
 
 ```yaml
+permissions:
+  contents: read
+  pull-requests: write   # for the cost comment
+
+steps:
 - run: terraform plan -out tfplan && terraform show -json tfplan > plan.json
 - uses: Cover-Ops/cli@v1
   with:
@@ -26,7 +31,8 @@ Sizes your organisation doesn't run yet are reported as unpriced, never guessed.
     coverops-key: ${{ secrets.COVEROPS_KEY }}
 ```
 
-The table goes to the job summary; `monthly-delta-inr` is an output.
+The table goes to the job summary and a pull-request comment (updated on each push; `comment: "false"` turns it off); `monthly-delta-inr` is an output.
+Sizes your organisation doesn't run are priced at on-demand list price when CoverOps knows it.
 
 ## License
 

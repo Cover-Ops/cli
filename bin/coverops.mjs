@@ -11,7 +11,8 @@ const HELP = `coverops: cloud waste and costs from the terminal (read only)
   coverops resource <id>                              one resource with its findings
   coverops tools                                      every tool you can call
   coverops call <tool> ['{"json":"args"}']            call any tool
-  coverops plan-check <plan.json> [--max-increase ₹]  monthly cost of a Terraform plan
+  coverops plan-check <plan.json> [--max-increase ₹] [--comment]
+                                                      monthly cost of a Terraform plan; --comment posts it on the PR
 
   --json   raw JSON output
 
@@ -41,6 +42,27 @@ export function planReport(d, maxIncrease) {
   const over = maxIncrease !== undefined && d.monthlyDelta.inr > maxIncrease;
   if (over) lines.push("", `Fails: more than ₹${maxIncrease.toLocaleString("en-IN")} a month added.`);
   return { text: lines.join("\n"), over };
+}
+
+const MARKER = "<!-- coverops-plan-check -->";
+
+/** Post the report on the pull request, or update the one this check posted before. */
+export async function commentOnPr(body, env = process.env, http = fetch) {
+  const token = env.GITHUB_TOKEN;
+  const repo = env.GITHUB_REPOSITORY;
+  const event = env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")) : null;
+  const pr = event?.pull_request?.number;
+  if (!token || !repo || !pr) return "skipped: not a pull request run with GITHUB_TOKEN";
+  const api = env.GITHUB_API_URL ?? "https://api.github.com";
+  const headers = { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "content-type": "application/json" };
+  const text = `${MARKER}
+${body}`;
+  const list = await http(`${api}/repos/${repo}/issues/${pr}/comments?per_page=100`, { headers });
+  const mine = list.ok ? (await list.json()).find((c) => typeof c.body === "string" && c.body.startsWith(MARKER)) : undefined;
+  const res = mine
+    ? await http(`${api}/repos/${repo}/issues/comments/${mine.id}`, { method: "PATCH", headers, body: JSON.stringify({ body: text }) })
+    : await http(`${api}/repos/${repo}/issues/${pr}/comments`, { method: "POST", headers, body: JSON.stringify({ body: text }) });
+  return res.ok ? (mine ? "updated" : "posted") : `failed: GitHub answered ${res.status} (the job needs pull-requests: write)`;
 }
 
 function args(argv) {

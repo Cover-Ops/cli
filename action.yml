@@ -9,6 +9,14 @@ inputs:
     description: Fail when the plan adds more than this many rupees a month. Leave empty to only report.
     required: false
     default: ""
+  comment:
+    description: Post the table as a pull-request comment (updated on each push). Needs `permissions: pull-requests: write`.
+    required: false
+    default: "true"
+  github-token:
+    description: Token used to comment.
+    required: false
+    default: ${{ github.token }}
   coverops-key:
     description: A CoverOps AI-tool key (store it as a secret).
     required: true
@@ -25,4 +33,6 @@ runs:
         COVEROPS_KEY: ${{ inputs.coverops-key }}
         PLAN: ${{ inputs.plan-json }}
         MAX: ${{ inputs.max-increase-inr }}
-      run: node "$GITHUB_ACTION_PATH/bin/coverops.mjs" plan-check "$PLAN" ${MAX:+--max-increase "$MAX"}
+        COMMENT: ${{ inputs.comment }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: node "$GITHUB_ACTION_PATH/bin/coverops.mjs" plan-check "$PLAN" ${MAX:+--max-increase "$MAX"} $([ "$COMMENT" = "true" ] && echo --comment)
