@@ -1,0 +1,28 @@
+name: CoverOps plan check
+description: Monthly cost of a Terraform plan before it is applied, priced from your own CoverOps estate. Fails the job past a limit.
+branding: { icon: dollar-sign, color: blue }
+inputs:
+  plan-json:
+    description: Path to `terraform show -json tfplan` output.
+    required: true
+  max-increase-inr:
+    description: Fail when the plan adds more than this many rupees a month. Leave empty to only report.
+    required: false
+    default: ""
+  coverops-key:
+    description: A CoverOps AI-tool key (store it as a secret).
+    required: true
+outputs:
+  monthly-delta-inr:
+    description: The plan's monthly cost change in rupees.
+    value: ${{ steps.check.outputs.monthly-delta-inr }}
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      env:
+        COVEROPS_KEY: ${{ inputs.coverops-key }}
+        PLAN: ${{ inputs.plan-json }}
+        MAX: ${{ inputs.max-increase-inr }}
+      run: node "$GITHUB_ACTION_PATH/bin/coverops.mjs" plan-check "$PLAN" ${MAX:+--max-increase "$MAX"}

@@ -1,0 +1,33 @@
+# CoverOps CLI and plan check
+
+Cloud waste and costs from the terminal, and the monthly cost of a Terraform plan
+in CI, priced from what the same sizes already cost you. Read only. No dependencies.
+
+```
+npm i -g @coverops/cli
+export COVEROPS_KEY=cov_...        # Settings → AI tools → New key
+coverops findings --team payments
+coverops cost --by service
+coverops plan-check plan.json --max-increase 50000
+```
+
+`plan.json` is `terraform show -json tfplan`. Only resource types, actions, ids and
+size/region attributes are sent to CoverOps; the plan's other values never leave the runner.
+Sizes your organisation doesn't run yet are reported as unpriced, never guessed.
+
+## GitHub Action
+
+```yaml
+- run: terraform plan -out tfplan && terraform show -json tfplan > plan.json
+- uses: coverops/cli@v1
+  with:
+    plan-json: plan.json
+    max-increase-inr: "50000"      # optional: fail past ₹50,000 a month
+    coverops-key: ${{ secrets.COVEROPS_KEY }}
+```
+
+The table goes to the job summary; `monthly-delta-inr` is an output.
+
+## License
+
+MIT
