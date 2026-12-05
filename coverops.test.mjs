@@ -46,3 +46,11 @@ test("commentOnPr posts once, then updates its own comment", async () => {
   assert.deepEqual(calls.at(-1), ["PATCH", "https://api.github.com/repos/o/r/issues/comments/99"]);
   assert.match(await commentOnPr("hi", {}, http), /skipped/);
 });
+
+test("plan-check obeys the organisation's cost gate when no --max-increase is given", () => {
+  const d = { monthlyDelta: { inr: 5000 }, changes: [], unpriced: [], gate: { limitInr: 1000, increaseInr: 5000, pass: false } };
+  assert.equal(planReport(d).over, true);
+  assert.match(planReport(d).text, /cost gate in CoverOps/);
+  assert.equal(planReport(d, 10000).over, false);
+  assert.equal(planReport({ ...d, gate: null }).over, false);
+});

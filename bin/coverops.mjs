@@ -39,8 +39,10 @@ export function planReport(d, maxIncrease) {
   for (const c of d.changes) lines.push(`| ${c.action} | \`${c.address}\` | ${c.size ?? ""} | ${inr(c.monthlyDelta)} | ${c.basis} |`);
   if (!d.changes.length) lines.push("| — | no cost-bearing changes | | | |");
   if (d.unpriced.length) lines.push("", `${d.unpriced.length} change(s) unpriced: sizes this organisation does not run yet.`);
-  const over = maxIncrease !== undefined && d.monthlyDelta.inr > maxIncrease;
-  if (over) lines.push("", `Fails: more than ₹${maxIncrease.toLocaleString("en-IN")} a month added.`);
+  // The workflow's --max-increase wins; otherwise the organisation's cost gate, set by its owner in CoverOps.
+  const limit = maxIncrease ?? d.gate?.limitInr;
+  const over = limit !== undefined && d.monthlyDelta.inr > limit;
+  if (over) lines.push("", `Fails: more than ₹${limit.toLocaleString("en-IN")} a month added${maxIncrease === undefined ? " (your organisation's cost gate in CoverOps)" : ""}.`);
   return { text: lines.join("\n"), over };
 }
 
