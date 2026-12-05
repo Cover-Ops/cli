@@ -19,7 +19,7 @@ Sizes your organisation doesn't run yet are reported as unpriced, never guessed.
 
 ```yaml
 - run: terraform plan -out tfplan && terraform show -json tfplan > plan.json
-- uses: coverops/cli@v1
+- uses: Cover-Ops/cli@v1
   with:
     plan-json: plan.json
     max-increase-inr: "50000"      # optional: fail past ₹50,000 a month
