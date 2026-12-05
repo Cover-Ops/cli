@@ -41,8 +41,7 @@ test("commentOnPr posts once, then updates its own comment", async () => {
   };
   assert.equal(await commentOnPr("hi", env, http), "posted");
   assert.deepEqual(calls[1], ["POST", "https://api.github.com/repos/o/r/issues/7/comments"]);
-  existing = [{ id: 99, body: "<!-- coverops-plan-check -->
-old" }];
+  existing = [{ id: 99, body: "<!-- coverops-plan-check -->\nold" }];
   assert.equal(await commentOnPr("hi", env, http), "updated");
   assert.deepEqual(calls.at(-1), ["PATCH", "https://api.github.com/repos/o/r/issues/comments/99"]);
   assert.match(await commentOnPr("hi", {}, http), /skipped/);
