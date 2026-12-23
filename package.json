@@ -3,12 +3,31 @@
   "version": "1.0.0",
   "description": "CoverOps from the terminal and CI: cloud waste, costs, and the monthly cost of a Terraform plan before you apply it.",
   "type": "module",
-  "bin": { "coverops": "bin/coverops.mjs" },
-  "files": ["bin", "README.md", "LICENSE"],
-  "engines": { "node": ">=18" },
-  "scripts": { "test": "node --test" },
+  "bin": {
+    "coverops": "bin/coverops.mjs"
+  },
+  "files": [
+    "bin",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
   "homepage": "https://coverops.dev/ai-tools",
   "repository": "github:Cover-Ops/cli",
   "license": "MIT",
-  "keywords": ["finops", "cloud cost", "terraform", "aws", "ci"]
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "finops",
+    "cloud cost",
+    "terraform",
+    "aws",
+    "ci"
+  ]
 }
