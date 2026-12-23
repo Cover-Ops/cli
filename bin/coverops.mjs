@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // CoverOps CLI: reads through the CoverOps MCP endpoint with a personal key. No dependencies.
-import { readFileSync, appendFileSync } from "node:fs";
+import { readFileSync, appendFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 export const GROUP_BY = ["service", "account", "region", "month", "team"];
@@ -43,7 +43,8 @@ export const SIZE_ATTRS = ["id", "instance_type", "instance_class", "machine_typ
 export function planChanges(plan) {
   const pick = (o) => (o ? Object.fromEntries(SIZE_ATTRS.filter((k) => o[k] !== undefined && typeof o[k] !== "object").map((k) => [k, o[k]])) : undefined);
   return (plan.resource_changes ?? [])
-    .filter((c) => c.mode !== "data")
+    // random_* costs nothing, and the id of a random_string is the generated value itself.
+    .filter((c) => c.mode !== "data" && !c.type?.startsWith("random_"))
     .map((c) => ({ address: c.address, type: c.type, actions: c.change?.actions ?? [], before: pick(c.change?.before), after: pick(c.change?.after) }))
     .filter((c) => !c.actions.every((a) => a === "no-op" || a === "read"));
 }
@@ -52,6 +53,9 @@ const rs = (m) => (m ? `₹${m.inr.toLocaleString("en-IN")}` : "—");
 const inr = (m) => (m ? `${m.inr < 0 ? "−" : "+"}₹${Math.abs(m.inr).toLocaleString("en-IN")}` : "unpriced");
 
 export function planReport(d, maxIncrease) {
+  // A gate that cannot see a number must stop the job, not wave it through. null means every change is unpriced.
+  if (d.monthlyDelta !== null && !Number.isFinite(d.monthlyDelta?.inr))
+    throw new Error("CoverOps returned no estimate for this plan. Try again; if it keeps happening, report it with the plan's resource count.");
   const lines = [`CoverOps plan check: ${inr(d.monthlyDelta)} a month (estimate)`, ""];
   lines.push("| Change | Resource | Size | ₹/month | Priced from |", "|---|---|---|---|---|");
   for (const c of d.changes ?? []) lines.push(`| ${c.action} | \`${c.address}\` | ${c.size ?? ""} | ${inr(c.monthlyDelta)} | ${c.basis} |`);
@@ -144,8 +148,8 @@ export function readPlan(path) {
   } catch {
     throw new Error(`${path} is not JSON.\n${how}`);
   }
-  // An unchanged plan has no resource_changes, but every plan carries format_version.
-  if (!plan || typeof plan !== "object" || (!Array.isArray(plan.resource_changes) && plan.format_version === undefined))
+  // An unchanged plan has no resource_changes, but every plan carries format_version. So does a state file, which has values.
+  if (!plan || typeof plan !== "object" || (!Array.isArray(plan.resource_changes) && (plan.format_version === undefined || plan.values !== undefined)))
     throw new Error(`${path} is not a Terraform plan in JSON: no resource_changes.\n${how}`);
   return plan;
 }
@@ -225,8 +229,6 @@ async function main(argv) {
       // --dry-run prints exactly what would be sent, so the claim above SIZE_ATTRS can be checked.
       if (flags["dry-run"]) return console.log(JSON.stringify({ tool: "estimate_plan", arguments: { changes } }, null, 2));
       const r = await call("estimate_plan", { changes });
-      // A gate that cannot see a number must stop the job, not wave it through.
-      if (!("monthlyDelta" in r.data)) throw new Error("CoverOps returned no estimate for this plan. Try again; if it keeps happening, report it with the plan's resource count.");
       const { text, over } = planReport(r.data, max);
       if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
       console.log(flags.json ? JSON.stringify(r.data, null, 2) : text);
@@ -241,7 +243,8 @@ async function main(argv) {
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+// npm starts the command through a link on Linux and macOS: without realpath it would do nothing and exit 0.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main(process.argv.slice(2)).catch((e) => {
     console.error(`coverops: ${e.message}`);
     process.exitCode = 2;

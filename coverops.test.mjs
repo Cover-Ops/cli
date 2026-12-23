@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync, mkdtempSync } from "node:fs";
+import { writeFileSync, mkdtempSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -129,4 +129,26 @@ test("readPlan says what to do when the file is missing, not JSON, or not a plan
   assert.throws(() => readPlan(p("other.json", '{"a":1}')), /not a Terraform plan/);
   // A plan with nothing to change carries no resource_changes; it is still a plan.
   assert.deepEqual(planChanges(readPlan(p("empty.json", '{"format_version":"1.2"}'))), []);
+});
+
+test("the command runs when it is started through a link, as npm installs it on Linux and macOS", () => {
+  const link = join(mkdtempSync(join(tmpdir(), "cov-")), "bin");
+  symlinkSync(fileURLToPath(new URL("./bin", import.meta.url)), link, "junction");
+  // Before the fix this printed nothing and exited 0, so a cost gate always passed.
+  assert.match(execFileSync(process.execPath, [join(link, "coverops.mjs"), "--help"], { encoding: "utf8" }), /cloud waste and costs/);
+});
+
+test("readPlan refuses a state file: it has format_version but no plan, so the gate would pass", () => {
+  const f = join(mkdtempSync(join(tmpdir(), "cov-")), "state.json");
+  writeFileSync(f, '{"format_version":"1.0","values":{"root_module":{}}}');
+  assert.throws(() => readPlan(f), /not a Terraform plan/);
+});
+
+test("planReport refuses an estimate without a number instead of passing the gate", () => {
+  for (const monthlyDelta of [undefined, {}, { inr: null }, { inr: "abc" }]) assert.throws(() => planReport({ monthlyDelta, changes: [] }, 1000), /no estimate/);
+});
+
+test("planChanges drops random_* resources: the id of a random_string is the generated value", () => {
+  const change = { actions: ["create", "delete"], before: { id: "GENERATED", result: "GENERATED" }, after: {} };
+  assert.deepEqual(planChanges({ resource_changes: [{ address: "random_string.db", type: "random_string", mode: "managed", change }] }), []);
 });
