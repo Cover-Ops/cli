@@ -7,7 +7,7 @@
   "files": ["bin", "README.md", "LICENSE"],
   "engines": { "node": ">=18" },
   "scripts": { "test": "node --test" },
-  "homepage": "https://platform.coverops.dev/help/ai-tools",
+  "homepage": "https://coverops.dev/ai-tools",
   "repository": "github:Cover-Ops/cli",
   "license": "MIT",
   "keywords": ["finops", "cloud cost", "terraform", "aws", "ci"]
