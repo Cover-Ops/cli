@@ -13,7 +13,11 @@ coverops plan-check plan.json --max-increase 50000
 
 `plan.json` is `terraform show -json tfplan`. Only resource types, actions, ids and
 size/region attributes are sent to CoverOps; the plan's other values never leave the runner.
-Sizes your organisation doesn't run yet are reported as unpriced, never guessed.
+`coverops plan-check plan.json --dry-run` prints that payload and calls nothing, so you can
+check it yourself. Sizes your organisation doesn't run yet are reported as unpriced, never guessed.
+
+`--json` on any command gives the raw result for scripts. Exit codes: 0 fine, 1 over the cost
+limit, 2 the command could not be run.
 
 ## GitHub Action
 

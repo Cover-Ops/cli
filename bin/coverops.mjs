@@ -11,13 +11,29 @@ const HELP = `coverops: cloud waste and costs from the terminal (read only)
   coverops resource <id>                              one resource with its findings
   coverops tools                                      every tool you can call
   coverops call <tool> ['{"json":"args"}']            call any tool
-  coverops plan-check <plan.json> [--max-increase ₹] [--comment]
+  coverops plan-check <plan.json> [--max-increase ₹] [--comment] [--dry-run]
                                                       monthly cost of a Terraform plan; --comment posts it on the PR
 
-  --json   raw JSON output
+  --json      raw JSON output (no colour or spinners anywhere: every command pipes)
+  --dry-run   plan-check only: print what would be sent to CoverOps, call nothing
+  --version   print the version
 
+  coverops findings --team payments --limit 5
+  coverops cost --by region --json | jq '.groups[0]'
+  coverops plan-check plan.json --dry-run        # see exactly what leaves the machine
+  coverops plan-check plan.json --max-increase 50000
+
+Exit codes: 0 fine, 1 over the cost limit, 2 the command could not be run.
 Needs COVEROPS_KEY (Settings → AI tools → New key). COVEROPS_URL overrides the server.
 plan.json comes from: terraform plan -out tfplan && terraform show -json tfplan > plan.json`;
+
+const version = () => {
+  try {
+    return JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+  } catch {
+    return "unknown";
+  }
+};
 
 // Only these attributes leave the machine: the plan's other values (user data, passwords) never do.
 export const SIZE_ATTRS = ["id", "instance_type", "instance_class", "machine_type", "size", "type", "memory_size", "load_balancer_type", "availability_zone", "region", "location"];
@@ -41,12 +57,14 @@ export function planReport(d, maxIncrease) {
   if (d.unpriced.length) lines.push("", `${d.unpriced.length} change(s) unpriced: sizes this organisation does not run yet.`);
   // The workflow's --max-increase wins; otherwise the organisation's cost gate, set by its owner in CoverOps.
   const limit = maxIncrease ?? d.gate?.limitInr;
-  const over = limit !== undefined && d.monthlyDelta.inr > limit;
+  // monthlyDelta is null when every change is unpriced: that is not "over the limit".
+  const over = limit !== undefined && (d.monthlyDelta?.inr ?? 0) > limit;
   if (over) lines.push("", `Fails: more than ₹${limit.toLocaleString("en-IN")} a month added${maxIncrease === undefined ? " (your organisation's cost gate in CoverOps)" : ""}.`);
   return { text: lines.join("\n"), over };
 }
 
 const MARKER = "<!-- coverops-plan-check -->";
+const TIMEOUT_MS = 30_000;
 
 /** Post the report on the pull request, or update the one this check posted before. */
 export async function commentOnPr(body, env = process.env, http = fetch) {
@@ -59,37 +77,93 @@ export async function commentOnPr(body, env = process.env, http = fetch) {
   const headers = { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "content-type": "application/json" };
   const text = `${MARKER}
 ${body}`;
-  const list = await http(`${api}/repos/${repo}/issues/${pr}/comments?per_page=100`, { headers });
-  const mine = list.ok ? (await list.json()).find((c) => typeof c.body === "string" && c.body.startsWith(MARKER)) : undefined;
-  const res = mine
-    ? await http(`${api}/repos/${repo}/issues/comments/${mine.id}`, { method: "PATCH", headers, body: JSON.stringify({ body: text }) })
-    : await http(`${api}/repos/${repo}/issues/${pr}/comments`, { method: "POST", headers, body: JSON.stringify({ body: text }) });
-  return res.ok ? (mine ? "updated" : "posted") : `failed: GitHub answered ${res.status} (the job needs pull-requests: write)`;
+  const send = (url, init) => http(url, { headers, signal: AbortSignal.timeout(TIMEOUT_MS), ...init });
+  try {
+    const list = await send(`${api}/repos/${repo}/issues/${pr}/comments?per_page=100`);
+    const mine = list.ok ? (await list.json()).find((c) => typeof c.body === "string" && c.body.startsWith(MARKER)) : undefined;
+    const res = mine
+      ? await send(`${api}/repos/${repo}/issues/comments/${mine.id}`, { method: "PATCH", body: JSON.stringify({ body: text }) })
+      : await send(`${api}/repos/${repo}/issues/${pr}/comments`, { method: "POST", body: JSON.stringify({ body: text }) });
+    return res.ok ? (mine ? "updated" : "posted") : `failed: GitHub answered ${res.status} (the job needs pull-requests: write)`;
+  } catch (e) {
+    // The comment is a courtesy: never fail the cost check because GitHub was unreachable.
+    return `failed: ${e.name === "TimeoutError" ? `GitHub did not answer within ${TIMEOUT_MS / 1000}s` : e.message}`;
+  }
 }
 
-function args(argv) {
+const BOOLEAN = new Set(["json", "mine", "comment", "dry-run", "version", "help"]);
+const FLAGS = new Set([...BOOLEAN, "team", "limit", "by", "max-increase"]);
+
+/** A mistyped flag must never be ignored: --max-increse would silently drop the cost gate. */
+export function args(argv) {
   const pos = [];
   const flags = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a.startsWith("--")) {
+    if (!a.startsWith("--")) {
+      pos.push(a);
+      continue;
+    }
+    const eq = a.indexOf("=");
+    const name = eq === -1 ? a.slice(2) : a.slice(2, eq);
+    if (!FLAGS.has(name)) throw new Error(`unknown flag --${name}. Run coverops --help to see the flags.`);
+    if (eq !== -1) flags[name] = a.slice(eq + 1);
+    else if (BOOLEAN.has(name)) flags[name] = true;
+    else {
       const next = argv[i + 1];
-      if (next === undefined || next.startsWith("--")) flags[a.slice(2)] = true;
-      else flags[a.slice(2)] = argv[++i];
-    } else pos.push(a);
+      if (next === undefined || next.startsWith("--")) throw new Error(`--${name} needs a value.`);
+      flags[name] = argv[++i];
+    }
   }
   return { pos, flags };
+}
+
+/** Number flags must be numbers: Number("5o000") is NaN, and every comparison with NaN is false. */
+export function num(flags, name, min) {
+  if (flags[name] === undefined) return undefined;
+  const n = Number(flags[name]);
+  if (!Number.isFinite(n) || (min !== undefined && n < min))
+    throw new Error(`--${name} needs a number${min === undefined ? "" : ` of ${min} or more`}, not "${flags[name]}".`);
+  return n;
+}
+
+/** Read `terraform show -json tfplan` output, and say what to do when it is not that. */
+export function readPlan(path) {
+  const how = `Make it with: terraform plan -out tfplan && terraform show -json tfplan > ${path}`;
+  let text;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (e) {
+    throw new Error(`cannot read ${path}: ${e.code === "ENOENT" ? "no such file" : e.message}.\n${how}`);
+  }
+  let plan;
+  try {
+    plan = JSON.parse(text);
+  } catch {
+    throw new Error(`${path} is not JSON.\n${how}`);
+  }
+  // An unchanged plan has no resource_changes, but every plan carries format_version.
+  if (!plan || typeof plan !== "object" || (!Array.isArray(plan.resource_changes) && plan.format_version === undefined))
+    throw new Error(`${path} is not a Terraform plan in JSON: no resource_changes.\n${how}`);
+  return plan;
 }
 
 async function rpc(method, params) {
   const key = process.env.COVEROPS_KEY;
   if (!key) throw new Error("Set COVEROPS_KEY: make a key on Settings → AI tools in the CoverOps console.");
   const url = process.env.COVEROPS_URL ?? "https://api.coverops.dev/mcp";
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json", accept: "application/json", authorization: `Bearer ${key}` },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-  });
+  let res;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json", authorization: `Bearer ${key}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch (e) {
+    // Without this a dropped network or a hung server leaves the command (and the CI job) waiting forever.
+    throw new Error(e.name === "TimeoutError" ? `CoverOps did not answer within ${TIMEOUT_MS / 1000}s (${url}).` : `cannot reach CoverOps at ${url}: ${e.message}`);
+  }
   if (res.status === 401) throw new Error("The key was refused: it may be revoked or expired. Make a new one on Settings → AI tools.");
   const body = await res.json().catch(() => null);
   if (!res.ok || !body) throw new Error(`CoverOps answered ${res.status}.`);
@@ -106,11 +180,12 @@ async function call(tool, a) {
 async function main(argv) {
   const { pos, flags } = args(argv);
   const [cmd, ...rest] = pos;
+  if (flags.version) return console.log(version());
   const out = (r, lines) => console.log(flags.json ? JSON.stringify(r.data, null, 2) : [r.summary, ...(lines ?? [])].join("\n"));
   switch (cmd) {
     case "findings": {
-      const r = await call("list_findings", { team: flags.team, mine: flags.mine ? true : undefined, limit: flags.limit ? Number(flags.limit) : 20 });
-      return out(r, r.data.findings.map((f) => `  ${rs(f.saving).padStart(12)}  ${f.confidence.padEnd(6)}  ${f.title}  ${f.link}`));
+      const r = await call("list_findings", { team: flags.team, mine: flags.mine ? true : undefined, limit: num(flags, "limit", 1) ?? 20 });
+      return out(r, (r.data.findings ?? []).map((f) => `  ${rs(f.saving).padStart(12)}  ${f.confidence.padEnd(6)}  ${f.title}  ${f.link}`));
     }
     case "savings":
       return out(await call("savings_summary", {}));
@@ -127,24 +202,34 @@ async function main(argv) {
     }
     case "call": {
       if (!rest[0]) throw new Error("coverops call <tool> ['{json args}']");
-      const r = await call(rest[0], rest[1] ? JSON.parse(rest[1]) : {});
+      let a = {};
+      if (rest[1] !== undefined)
+        try {
+          a = JSON.parse(rest[1]);
+        } catch {
+          throw new Error(`the arguments must be JSON, e.g. coverops call ${rest[0]} '{"team":"payments"}'`);
+        }
+      const r = await call(rest[0], a);
       return console.log(JSON.stringify(r.data, null, 2));
     }
     case "plan-check": {
       if (!rest[0]) throw new Error("coverops plan-check <plan.json> [--max-increase ₹]");
-      const changes = planChanges(JSON.parse(readFileSync(rest[0], "utf8")));
+      const max = num(flags, "max-increase", 0);
+      const changes = planChanges(readPlan(rest[0]));
+      // --dry-run prints exactly what would be sent, so the claim above SIZE_ATTRS can be checked.
+      if (flags["dry-run"]) return console.log(JSON.stringify({ tool: "estimate_plan", arguments: { changes } }, null, 2));
       const r = await call("estimate_plan", { changes });
-      const max = flags["max-increase"] !== undefined ? Number(flags["max-increase"]) : undefined;
       const { text, over } = planReport(r.data, max);
       if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
       console.log(flags.json ? JSON.stringify(r.data, null, 2) : text);
-      if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `monthly-delta-inr=${r.data.monthlyDelta.inr}\n`);
+      if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `monthly-delta-inr=${r.data.monthlyDelta?.inr ?? 0}\n`);
+      if (flags.comment) console.error(`coverops: pull-request comment ${await commentOnPr(text)}`);
       if (over) process.exitCode = 1;
       return;
     }
     default:
       console.log(HELP);
-      if (cmd && cmd !== "help" && cmd !== "--help") process.exitCode = 2;
+      if (cmd && cmd !== "help") process.exitCode = 2;
   }
 }
 
