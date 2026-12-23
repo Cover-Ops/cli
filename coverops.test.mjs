@@ -3,7 +3,19 @@ import assert from "node:assert/strict";
 import { writeFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { args, commentOnPr, num, planChanges, planReport, readPlan } from "./bin/coverops.mjs";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { args, commentOnPr, GROUP_BY, num, planChanges, planReport, readPlan } from "./bin/coverops.mjs";
+
+const CLI = fileURLToPath(new URL("./bin/coverops.mjs", import.meta.url));
+/** Run the CLI the way a user does, and give back the exit code with the output. */
+const run = (...argv) => {
+  try {
+    return { code: 0, out: execFileSync(process.execPath, [CLI, ...argv], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, COVEROPS_KEY: "" } }) };
+  } catch (e) {
+    return { code: e.status, out: `${e.stdout}${e.stderr}` };
+  }
+};
 
 test("planChanges keeps only size and region attributes, drops data sources and no-ops", () => {
   const plan = {
@@ -81,6 +93,28 @@ test("num refuses a value that is not a number, so a typo cannot drop the cost g
   assert.throws(() => num({ limit: "0" }, "limit", 1), /1 or more/);
   assert.equal(num({}, "limit", 1), undefined);
   assert.equal(num({ limit: "5" }, "limit", 1), 5);
+});
+
+test("the help lists what --by takes, and --dry-run sends nothing and leaks nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cov-"));
+  const plan = join(dir, "plan.json");
+  writeFileSync(
+    plan,
+    JSON.stringify({
+      format_version: "1.2",
+      resource_changes: [{ address: "aws_instance.web", type: "aws_instance", mode: "managed", change: { actions: ["create"], before: null, after: { instance_type: "m6i.large", user_data: "TOPSECRET" } } }],
+    }),
+  );
+  const help = run("--help");
+  assert.equal(help.code, 0);
+  for (const g of GROUP_BY) assert.match(help.out, new RegExp(g));
+  // No COVEROPS_KEY is set, so reaching the network at all would exit 2.
+  const dry = run("plan-check", plan, "--dry-run");
+  assert.equal(dry.code, 0, dry.out);
+  assert.equal(JSON.parse(dry.out).arguments.changes[0].after.instance_type, "m6i.large");
+  assert.doesNotMatch(dry.out, /TOPSECRET/);
+  assert.equal(run("cost", "--by", "colour").code, 2);
+  assert.match(run("cost", "--by", "colour").out, /not one of: service, account/);
 });
 
 test("readPlan says what to do when the file is missing, not JSON, or not a plan", () => {

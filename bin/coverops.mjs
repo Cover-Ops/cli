@@ -3,11 +3,13 @@
 import { readFileSync, appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
+export const GROUP_BY = ["service", "account", "region", "month", "team"];
+
 const HELP = `coverops: cloud waste and costs from the terminal (read only)
 
   coverops findings [--team T] [--mine] [--limit N]   what wastes money, biggest first
   coverops savings                                    open and achieved savings
-  coverops cost [--by service|account|region|month|team]
+  coverops cost [--by ${GROUP_BY.join("|")}]
   coverops resource <id>                              one resource with its findings
   coverops tools                                      every tool you can call
   coverops call <tool> ['{"json":"args"}']            call any tool
@@ -52,9 +54,9 @@ const inr = (m) => (m ? `${m.inr < 0 ? "−" : "+"}₹${Math.abs(m.inr).toLocale
 export function planReport(d, maxIncrease) {
   const lines = [`CoverOps plan check: ${inr(d.monthlyDelta)} a month (estimate)`, ""];
   lines.push("| Change | Resource | Size | ₹/month | Priced from |", "|---|---|---|---|---|");
-  for (const c of d.changes) lines.push(`| ${c.action} | \`${c.address}\` | ${c.size ?? ""} | ${inr(c.monthlyDelta)} | ${c.basis} |`);
-  if (!d.changes.length) lines.push("| — | no cost-bearing changes | | | |");
-  if (d.unpriced.length) lines.push("", `${d.unpriced.length} change(s) unpriced: sizes this organisation does not run yet.`);
+  for (const c of d.changes ?? []) lines.push(`| ${c.action} | \`${c.address}\` | ${c.size ?? ""} | ${inr(c.monthlyDelta)} | ${c.basis} |`);
+  if (!d.changes?.length) lines.push("| — | no cost-bearing changes | | | |");
+  if (d.unpriced?.length) lines.push("", `${d.unpriced.length} change(s) unpriced: sizes this organisation does not run yet.`);
   // The workflow's --max-increase wins; otherwise the organisation's cost gate, set by its owner in CoverOps.
   const limit = maxIncrease ?? d.gate?.limitInr;
   // monthlyDelta is null when every change is unpriced: that is not "over the limit".
@@ -174,7 +176,8 @@ async function rpc(method, params) {
 async function call(tool, a) {
   const r = await rpc("tools/call", { name: tool, arguments: a });
   if (r.isError) throw new Error(r.content?.[0]?.text ?? "The tool failed.");
-  return { data: r.structuredContent, summary: r.content?.[0]?.text?.split("\n\n")[0] ?? "" };
+  // Some tools answer with text only: every caller reads data.something, so never hand back undefined.
+  return { data: r.structuredContent ?? {}, summary: r.content?.[0]?.text?.split("\n\n")[0] ?? "" };
 }
 
 async function main(argv) {
@@ -185,12 +188,14 @@ async function main(argv) {
   switch (cmd) {
     case "findings": {
       const r = await call("list_findings", { team: flags.team, mine: flags.mine ? true : undefined, limit: num(flags, "limit", 1) ?? 20 });
-      return out(r, (r.data.findings ?? []).map((f) => `  ${rs(f.saving).padStart(12)}  ${f.confidence.padEnd(6)}  ${f.title}  ${f.link}`));
+      return out(r, (r.data.findings ?? []).map((f) => `  ${rs(f.saving).padStart(12)}  ${(f.confidence ?? "").padEnd(6)}  ${f.title}  ${f.link}`));
     }
     case "savings":
       return out(await call("savings_summary", {}));
     case "cost": {
-      const r = await call("cost_breakdown", { groupBy: flags.by ?? "service" });
+      const by = flags.by ?? "service";
+      if (!GROUP_BY.includes(by)) throw new Error(`--by ${by} is not one of: ${GROUP_BY.join(", ")}.`);
+      const r = await call("cost_breakdown", { groupBy: by });
       return out(r, (r.data.groups ?? []).map((g) => `  ${rs(g.spend ?? g.monthly).padStart(12)}  ${g.name}`));
     }
     case "resource":
@@ -198,7 +203,8 @@ async function main(argv) {
       return out(await call("get_resource", { id: rest[0] }));
     case "tools": {
       const r = await rpc("tools/list", {});
-      return console.log(flags.json ? JSON.stringify(r.tools, null, 2) : r.tools.map((t) => `  ${t.name.padEnd(18)} ${t.title}`).join("\n"));
+      const tools = r.tools ?? [];
+      return console.log(flags.json ? JSON.stringify(tools, null, 2) : tools.map((t) => `  ${t.name.padEnd(18)} ${t.title ?? t.description ?? ""}`).join("\n"));
     }
     case "call": {
       if (!rest[0]) throw new Error("coverops call <tool> ['{json args}']");
@@ -219,6 +225,8 @@ async function main(argv) {
       // --dry-run prints exactly what would be sent, so the claim above SIZE_ATTRS can be checked.
       if (flags["dry-run"]) return console.log(JSON.stringify({ tool: "estimate_plan", arguments: { changes } }, null, 2));
       const r = await call("estimate_plan", { changes });
+      // A gate that cannot see a number must stop the job, not wave it through.
+      if (!("monthlyDelta" in r.data)) throw new Error("CoverOps returned no estimate for this plan. Try again; if it keeps happening, report it with the plan's resource count.");
       const { text, over } = planReport(r.data, max);
       if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
       console.log(flags.json ? JSON.stringify(r.data, null, 2) : text);
