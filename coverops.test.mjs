@@ -152,3 +152,10 @@ test("planChanges drops random_* resources: the id of a random_string is the gen
   const change = { actions: ["create", "delete"], before: { id: "GENERATED", result: "GENERATED" }, after: {} };
   assert.deepEqual(planChanges({ resource_changes: [{ address: "random_string.db", type: "random_string", mode: "managed", change }] }), []);
 });
+
+test("a mistyped command says so in one line and exits 2", () => {
+  const r = run("waste");
+  assert.equal(r.code, 2);
+  assert.match(r.out, /no command "waste"/);
+  assert.equal(run("help").code, 0);
+});

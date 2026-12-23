@@ -4,7 +4,7 @@ Cloud waste and costs from the terminal, and the monthly cost of a Terraform pla
 in CI, priced from what the same sizes already cost you. Read only. No dependencies.
 
 ```
-npm i -g @coverops/cli
+npm i -g github:Cover-Ops/cli    # needs Node.js 18 or newer
 export COVEROPS_KEY=cov_...        # Settings → AI tools → New key
 coverops findings --team payments
 coverops cost --by service

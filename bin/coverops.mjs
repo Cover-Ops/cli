@@ -238,8 +238,8 @@ async function main(argv) {
       return;
     }
     default:
+      if (cmd && cmd !== "help") throw new Error(`there is no command "${cmd}". Try: coverops findings. Every command: coverops --help`);
       console.log(HELP);
-      if (cmd && cmd !== "help") process.exitCode = 2;
   }
 }
 
