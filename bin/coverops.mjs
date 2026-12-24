@@ -1,15 +1,28 @@
 #!/usr/bin/env node
 // CoverOps CLI: reads through the CoverOps MCP endpoint with a personal key. No dependencies.
-import { readFileSync, appendFileSync, realpathSync } from "node:fs";
+import { readFileSync, appendFileSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
+import { Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
 
 export const GROUP_BY = ["service", "account", "region", "month", "team"];
+export const PROPOSAL_STATUS = ["pending", "approved", "executing", "executed", "rejected", "failed", "expired", "rolled_back"];
 
 const HELP = `coverops: cloud waste and costs from the terminal (read only)
 
+  coverops login                                      save your key on this computer (asks for it, checks it)
+  coverops logout                                     remove the saved key
+  coverops accounts                                   connected clouds and their last sync
   coverops findings [--team T] [--mine] [--limit N]   what wastes money, biggest first
   coverops savings                                    open and achieved savings
   coverops cost [--by ${GROUP_BY.join("|")}]
+  coverops forecast [--days N]                        this month's projected spend, against the budget
+  coverops budgets                                    every budget, spent and projected
+  coverops anomalies [--days N]                       open spend and usage anomalies
+  coverops proposals [--status S]                     fixes waiting for approval, applied or rejected
+  coverops schedules                                  servers stopped outside working hours
   coverops resource <id>                              one resource with its findings
   coverops tools                                      every tool you can call
   coverops call <tool> ['{"json":"args"}']            call any tool
@@ -26,7 +39,8 @@ const HELP = `coverops: cloud waste and costs from the terminal (read only)
   coverops plan-check plan.json --max-increase 50000
 
 Exit codes: 0 fine, 1 over the cost limit, 2 the command could not be run.
-Needs COVEROPS_KEY (Settings → AI tools → New key). COVEROPS_URL overrides the server.
+Needs a key (Settings → AI tools → New key): run coverops login once, or set COVEROPS_KEY, which wins (use it in CI).
+COVEROPS_URL overrides the server.
 plan.json comes from: terraform plan -out tfplan && terraform show -json tfplan > plan.json`;
 
 const version = () => {
@@ -98,7 +112,7 @@ ${body}`;
 }
 
 const BOOLEAN = new Set(["json", "mine", "comment", "dry-run", "version", "help"]);
-const FLAGS = new Set([...BOOLEAN, "team", "limit", "by", "max-increase"]);
+const FLAGS = new Set([...BOOLEAN, "team", "limit", "by", "max-increase", "days", "status"]);
 
 /** A mistyped flag must never be ignored: --max-increse would silently drop the cost gate. */
 export function args(argv) {
@@ -154,9 +168,35 @@ export function readPlan(path) {
   return plan;
 }
 
-async function rpc(method, params) {
-  const key = process.env.COVEROPS_KEY;
-  if (!key) throw new Error("Set COVEROPS_KEY: make a key on Settings → AI tools in the CoverOps console.");
+const keyFile = () => join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "coverops", "key");
+
+function savedKey() {
+  try {
+    return readFileSync(keyFile(), "utf8").trim();
+  } catch (e) {
+    if (e.code === "ENOENT") return "";
+    throw new Error(`cannot read your saved key: ${e.message}`);
+  }
+}
+
+/** The key from a pipe, or typed at a prompt that does not echo it. Never from an argument: those stay in shell history. */
+async function askKey() {
+  if (!process.stdin.isTTY) return readFileSync(0, "utf8").trim();
+  process.stderr.write("Make a key at https://platform.coverops.dev/dashboard/settings/ai-tools\nPaste it here (it stays hidden): ");
+  const rl = createInterface({ input: process.stdin, output: new Writable({ write: (_c, _e, done) => done() }), terminal: true });
+  const key = await new Promise((resolve) => {
+    rl.once("line", resolve);
+    rl.once("close", () => resolve(""));
+  });
+  rl.close();
+  process.stderr.write("\n");
+  return key.trim();
+}
+
+async function rpc(method, params, key = process.env.COVEROPS_KEY || savedKey()) {
+  if (!key) throw new Error("No key yet. Run coverops login, or set COVEROPS_KEY. Make a key on Settings → AI tools in the CoverOps console.");
+  // A line break or a stray character would fail inside fetch with a message that repeats the key.
+  if (!/^[\x21-\x7e]+$/.test(key)) throw new Error("That does not look like a key: it has spaces or other characters in it.");
   const url = process.env.COVEROPS_URL ?? "https://api.coverops.dev/mcp";
   let res;
   try {
@@ -190,6 +230,50 @@ async function main(argv) {
   if (flags.version) return console.log(version());
   const out = (r, lines) => console.log(flags.json ? JSON.stringify(r.data, null, 2) : [r.summary, ...(lines ?? [])].join("\n"));
   switch (cmd) {
+    case "login": {
+      if (rest.length) throw new Error("run coverops login on its own and paste the key when asked, so it does not stay in your shell history.");
+      const key = await askKey();
+      if (!key) throw new Error("no key was given, so nothing was saved.");
+      await rpc("tools/list", {}, key);
+      mkdirSync(dirname(keyFile()), { recursive: true, mode: 0o700 });
+      // Remove first: mode applies only when the file is created, and an old file may be readable by others.
+      rmSync(keyFile(), { force: true });
+      writeFileSync(keyFile(), `${key}\n`, { mode: 0o600 });
+      console.log(`Signed in. The key is saved in ${keyFile()}. Try: coverops findings`);
+      if (process.env.COVEROPS_KEY) console.error("coverops: COVEROPS_KEY is also set, and it is used instead of the saved key.");
+      return;
+    }
+    case "logout": {
+      const had = savedKey();
+      rmSync(keyFile(), { force: true });
+      return console.log(had ? "Signed out. The key still works elsewhere until you revoke it on Settings → AI tools." : "There was no saved key.");
+    }
+    case "accounts": {
+      const r = await call("connection_status", {});
+      return out(r, (r.data.accounts ?? []).map((a) => `  ${rs(a.monthlyCost).padStart(12)}  ${String(a.cloud).padEnd(12)}  ${a.name}  ${a.lastSync?.error || a.lastSync?.status || "not synced yet"}`));
+    }
+    case "forecast": {
+      const r = await call("cost_forecast", { days: num(flags, "days", 1) });
+      const b = r.data.budget;
+      return out(r, b?.limit ? [`  Budget ${rs(b.limit)}, spent ${rs(b.spentThisMonth)}${b.projectedPct == null ? "" : `, projected ${Math.round(b.projectedPct)}%`}`] : []);
+    }
+    case "budgets": {
+      const r = await call("budget_status", {});
+      return out(r, (r.data.budgets ?? []).map((b) => `  ${rs(b.limit).padStart(12)}  spent ${rs(b.spentThisMonth)}, projected ${rs(b.projectedMonthEnd)}  ${[b.scope?.accountId, b.scope?.service].filter(Boolean).join(" · ") || "whole organisation"}${b.breachDay ? `  crossed on ${b.breachDay}` : ""}`));
+    }
+    case "anomalies": {
+      const r = await call("list_anomalies", { days: num(flags, "days", 1) });
+      return out(r, (r.data.anomalies ?? []).map((a) => `  ${String(a.detected_at).slice(0, 10)}  ${String(a.severity).padEnd(8)}  ${a.summary || `${a.metric} on ${a.target_name}`}`));
+    }
+    case "proposals": {
+      if (flags.status && !PROPOSAL_STATUS.includes(flags.status)) throw new Error(`--status ${flags.status} is not one of: ${PROPOSAL_STATUS.join(", ")}.`);
+      const r = await call("list_proposals", { status: flags.status, limit: num(flags, "limit", 1) ?? 20 });
+      return out(r, (r.data.proposals ?? []).map((p) => `  ${rs(p.saving).padStart(12)}  ${p.status.padEnd(11)}  ${p.title}  ${p.link}`));
+    }
+    case "schedules": {
+      const r = await call("list_schedules", {});
+      return out(r, (r.data.schedules ?? []).map((s) => `  ${rs(s.saving).padStart(12)}  ${s.resource_name}`));
+    }
     case "findings": {
       const r = await call("list_findings", { team: flags.team, mine: flags.mine ? true : undefined, limit: num(flags, "limit", 1) ?? 20 });
       return out(r, (r.data.findings ?? []).map((f) => `  ${rs(f.saving).padStart(12)}  ${(f.confidence ?? "").padEnd(6)}  ${f.title}  ${f.link}`));

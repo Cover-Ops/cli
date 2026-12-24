@@ -5,9 +5,11 @@ in CI, priced from what the same sizes already cost you. Read only. No dependenc
 
 ```
 npm i -g github:Cover-Ops/cli    # needs Node.js 18 or newer
-export COVEROPS_KEY=cov_...        # Settings → AI tools → New key
+coverops login                     # paste a key from Settings → AI tools → New key
 coverops findings --team payments
 coverops cost --by service
+coverops forecast
+coverops proposals --status pending
 coverops plan-check plan.json --max-increase 50000
 ```
 
@@ -16,6 +18,10 @@ coverops plan-check plan.json --max-increase 50000
 to CoverOps; every other value — passwords, user_data, tags — never leaves the runner.
 `coverops plan-check plan.json --dry-run` prints that payload and calls nothing, so you can
 check it yourself. Sizes your organisation doesn't run yet are reported as unpriced, never guessed.
+
+`coverops login` checks the key and saves it in `~/.config/coverops/key`, readable only by you on
+Linux and macOS. `coverops logout` removes it. In CI, set `COVEROPS_KEY` instead; it wins over a saved key.
+`coverops --help` lists every command.
 
 `--json` on any command gives the raw result for scripts. Exit codes: 0 fine, 1 over the cost
 limit, 2 the command could not be run.
