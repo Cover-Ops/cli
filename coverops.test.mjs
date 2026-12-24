@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync, mkdtempSync, symlinkSync } from "node:fs";
+import { existsSync, writeFileSync, mkdtempSync, readFileSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { args, commentOnPr, GROUP_BY, num, planChanges, planReport, readPlan } from "./bin/coverops.mjs";
 
@@ -159,3 +160,83 @@ test("a mistyped command says so in one line and exits 2", () => {
   assert.match(r.out, /no command "waste"/);
   assert.equal(run("help").code, 0);
 });
+
+/** A stand-in CoverOps server: accepts one key and answers each tool with `answers[name]`. */
+async function withServer(answers, use) {
+  const seen = [];
+  const server = createServer(async (req, res) => {
+    let raw = "";
+    for await (const c of req) raw += c;
+    const msg = JSON.parse(raw);
+    seen.push({ auth: req.headers.authorization, ...msg });
+    if (req.headers.authorization !== "Bearer cov_live_good") return res.writeHead(401).end();
+    const data = answers[msg.params?.name];
+    const result = msg.method === "tools/list" ? { tools: [] } : { content: [{ type: "text", text: "summary line\n\n{}" }], structuredContent: data };
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: 1, result }));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const env = { ...process.env, COVEROPS_KEY: "", XDG_CONFIG_HOME: mkdtempSync(join(tmpdir(), "cov-")), COVEROPS_URL: `http://127.0.0.1:${server.address().port}` };
+  const cli = (argv, input = "") =>
+    new Promise((resolve) => {
+      const p = execFile(process.execPath, [CLI, ...argv], { env }, (e, out, err) => resolve({ code: e?.code ?? 0, out: out + err }));
+      p.stdin.end(input);
+    });
+  try {
+    await use({ cli, seen, env, file: join(env.XDG_CONFIG_HOME, "coverops", "key") });
+  } finally {
+    server.close();
+  }
+}
+
+test("login saves only a key the server accepts, for this user alone; logout removes it", () =>
+  withServer({ savings_summary: {} }, async ({ cli, seen, env, file }) => {
+    assert.match((await cli(["savings"])).out, /coverops login/);
+    const bad = await cli(["login"], "cov_live_bad\n");
+    assert.equal(bad.code, 2);
+    assert.match(bad.out, /refused/);
+    assert.equal(existsSync(file), false);
+    assert.equal((await cli(["login"], "\n")).code, 2);
+    const odd = await cli(["login"], "cov_live good\n");
+    assert.match(odd.out, /does not look like a key/);
+    assert.ok(!odd.out.includes("cov_live good"), "the key is never printed");
+    assert.equal((await cli(["login", "cov_live_good"])).code, 2, "a key on the command line is refused");
+
+    const ok = await cli(["login"], "cov_live_good\n");
+    assert.equal(ok.code, 0, ok.out);
+    assert.ok(!ok.out.includes("cov_live_good"));
+    assert.equal(readFileSync(file, "utf8").trim(), "cov_live_good");
+    if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.equal((await cli(["savings"])).code, 0);
+    env.COVEROPS_KEY = "cov_live_other";
+    assert.equal((await cli(["savings"])).code, 2, "COVEROPS_KEY wins");
+    assert.equal(seen.at(-1).auth, "Bearer cov_live_other");
+    env.COVEROPS_KEY = "";
+    assert.equal((await cli(["logout"])).code, 0);
+    assert.equal(existsSync(file), false);
+  }));
+
+test("the direct commands print a line per row", () =>
+  withServer(
+    {
+      connection_status: { accounts: [{ cloud: "aws", name: "prod", monthlyCost: { inr: 1000 }, lastSync: { status: "ok" } }] },
+      cost_forecast: { budget: { limit: { inr: 200000 }, spentThisMonth: { inr: 50000 }, projectedPct: 81.6 } },
+      budget_status: { budgets: [{ scope: { accountId: null, service: null }, limit: { inr: 200000 }, spentThisMonth: { inr: 5 }, projectedMonthEnd: null, breachDay: "2026-12-30" }] },
+      list_anomalies: { anomalies: [{ detected_at: "2026-12-20T00:00:00Z", severity: "high", summary: "EC2 doubled" }] },
+      list_proposals: { proposals: [{ saving: { inr: 900 }, status: "pending", title: "Stop web-1", link: "https://x" }] },
+      list_schedules: { schedules: [{ saving: { inr: 700 }, resource_name: "dev-1" }] },
+    },
+    async ({ cli, seen, env }) => {
+      env.COVEROPS_KEY = "cov_live_good";
+      const expect = [
+        [["accounts"], /₹1,000 {2}aws +prod {2}ok/],
+        [["forecast", "--days", "60"], /Budget ₹2,00,000, spent ₹50,000, projected 82%/],
+        [["budgets"], /whole organisation {2}crossed on 2026-12-30/],
+        [["anomalies"], /2026-12-20 {2}high +EC2 doubled/],
+        [["proposals", "--status", "pending"], /₹900 {2}pending +Stop web-1/],
+        [["schedules"], /₹700 {2}dev-1/],
+      ];
+      for (const [argv, want] of expect) assert.match((await cli(argv)).out, want);
+      assert.equal(seen.find((s) => s.params.name === "cost_forecast").params.arguments.days, 60);
+      assert.equal((await cli(["proposals", "--status", "nope"])).code, 2);
+    }
+  ));

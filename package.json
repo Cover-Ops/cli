@@ -1,6 +1,6 @@
 {
   "name": "@coverops/cli",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "CoverOps from the terminal and CI: cloud waste, costs, and the monthly cost of a Terraform plan before you apply it.",
   "type": "module",
   "bin": {
