@@ -171,7 +171,10 @@ async function withServer(answers, use) {
     seen.push({ auth: req.headers.authorization, ...msg });
     if (req.headers.authorization !== "Bearer cov_live_good") return res.writeHead(401).end();
     const data = answers[msg.params?.name];
-    const result = msg.method === "tools/list" ? { tools: [] } : { content: [{ type: "text", text: "summary line\n\n{}" }], structuredContent: data };
+    // Like the real server: a tool it does not have is a JSON-RPC error, with status 200.
+    if (msg.method === "tools/call" && !data)
+      return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32602, message: `Unknown tool: ${msg.params.name}` } }));
+    const result = data?.isError ? data : msg.method === "tools/list" ? { tools: [] } : { content: [{ type: "text", text: "summary line\n\n{}" }], structuredContent: data };
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: 1, result }));
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -240,3 +243,52 @@ test("the direct commands print a line per row", () =>
       assert.equal((await cli(["proposals", "--status", "nope"])).code, 2);
     }
   ));
+
+test("attention, capabilities and scan print plain lines, and --json gives the raw result", () =>
+  withServer(
+    {
+      connection_status: { needAttention: 1, accounts: [{ id: "acc-1", cloud: "azure", name: "prod", environment: "production", lastSync: { at: "2026-12-20T04:00:00Z" }, attention: [{ severity: "high", what: "The secret or token expires today.", next: "Create a new one." }] }] },
+      cloud_capabilities: {
+        accounts: [{
+          id: "acc-1", cloud: "azure", name: "prod", costs: { status: "yes", notes: [] }, wasteChecks: { status: "partly", notes: ["disks: not readable"] },
+          securityChecks: { status: "not_checked", notes: [] },
+          fixes: { status: "available", notes: [], available: [{ label: "Deallocate VM", risk: "medium" }], adviceOnlyForNow: ["Resize VM one size down"] },
+        }],
+      },
+      start_scan: { accountId: "acc-1", status: "started" },
+    },
+    async ({ cli, seen, env }) => {
+      env.COVEROPS_KEY = "cov_live_good";
+      const att = await cli(["attention"]);
+      assert.equal(att.code, 0, att.out);
+      assert.match(att.out, /prod {2}azure, production, last scan 2026-12-20 {2}acc-1\n {4}high +The secret or token expires today\.\n +Next: Create a new one\./);
+      assert.deepEqual(seen.at(-1).params.arguments, { attentionOnly: true });
+      const caps = (await cli(["capabilities", "acc-1"])).out;
+      assert.deepEqual(seen.at(-1).params.arguments, { accountId: "acc-1" });
+      for (const want of [/Billed costs +yes/, /Waste checks +partly\. disks: not readable/, /Security checks +not checked/, /Deallocate VM \(medium risk\)/, /Resize VM one size down \(advice only for now\)/]) assert.match(caps, want);
+      assert.equal(JSON.parse((await cli(["scan", "acc-1", "--json"])).out).status, "started");
+      assert.deepEqual(seen.at(-1).params, { name: "start_scan", arguments: { accountId: "acc-1" } });
+      const none = await cli(["scan"]);
+      assert.equal(none.code, 2);
+      assert.match(none.out, /coverops scan <account id>/);
+      assert.match((await cli(["accounts"])).out, /acc-1/);
+    }
+  ));
+
+test("against a server without the new tools, the new commands say so in one line and exit 2", () =>
+  withServer({ connection_status: { accounts: [{ id: "a", cloud: "aws", name: "prod" }] } }, async ({ cli, env }) => {
+    env.COVEROPS_KEY = "cov_live_good";
+    for (const argv of [["attention"], ["capabilities"], ["scan", "a"]]) {
+      const r = await cli(argv);
+      assert.equal(r.code, 2, r.out);
+      assert.match(r.out, /^coverops: this CoverOps server does not have .+ yet\. Run coverops tools to see what it has\.\n$/);
+    }
+  }));
+
+test("a refusal from the server, such as the switch being off, is shown as it is", () =>
+  withServer({ start_scan: { isError: true, content: [{ type: "text", text: "Scan one cloud account now is off. An owner can allow it." }] } }, async ({ cli, env }) => {
+    env.COVEROPS_KEY = "cov_live_good";
+    const r = await cli(["scan", "a"]);
+    assert.equal(r.code, 2);
+    assert.equal(r.out, "coverops: Scan one cloud account now is off. An owner can allow it.\n");
+  }));

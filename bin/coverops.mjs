@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// CoverOps CLI: reads through the CoverOps MCP endpoint with a personal key. No dependencies.
+// CoverOps CLI: talks to the CoverOps MCP endpoint with a personal key. No dependencies.
 import { readFileSync, appendFileSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -10,11 +10,14 @@ import { pathToFileURL } from "node:url";
 export const GROUP_BY = ["service", "account", "region", "month", "team"];
 export const PROPOSAL_STATUS = ["pending", "approved", "executing", "executed", "rejected", "failed", "expired", "rolled_back"];
 
-const HELP = `coverops: cloud waste and costs from the terminal (read only)
+const HELP = `coverops: cloud waste and costs from the terminal (nothing here changes your cloud)
 
   coverops login                                      save your key on this computer (asks for it, checks it)
   coverops logout                                     remove the saved key
-  coverops accounts                                   connected clouds and their last sync
+  coverops accounts                                   connected clouds, their last sync and their ids
+  coverops attention                                  which connected clouds need attention, and what to do
+  coverops capabilities [account id]                  what CoverOps can and cannot do on each connected cloud
+  coverops scan <account id>                          scan one cloud now (owners and admins, once an owner allows it)
   coverops findings [--team T] [--mine] [--limit N]   what wastes money, biggest first
   coverops savings                                    open and achieved savings
   coverops cost [--by ${GROUP_BY.join("|")}]
@@ -193,6 +196,8 @@ async function askKey() {
   return key.trim();
 }
 
+const tooOld = (what) => new Error(`this CoverOps server does not have ${what} yet. Run coverops tools to see what it has.`);
+
 async function rpc(method, params, key = process.env.COVEROPS_KEY || savedKey()) {
   if (!key) throw new Error("No key yet. Run coverops login, or set COVEROPS_KEY. Make a key on Settings → AI tools in the CoverOps console.");
   // A line break or a stray character would fail inside fetch with a message that repeats the key.
@@ -213,6 +218,7 @@ async function rpc(method, params, key = process.env.COVEROPS_KEY || savedKey())
   if (res.status === 401) throw new Error("The key was refused: it may be revoked or expired. Make a new one on Settings → AI tools.");
   const body = await res.json().catch(() => null);
   if (!res.ok || !body) throw new Error(`CoverOps answered ${res.status}.`);
+  if (body.error?.message?.startsWith("Unknown tool")) throw tooOld(`the "${params.name}" tool`);
   if (body.error) throw new Error(body.error.message);
   return body.result;
 }
@@ -250,8 +256,33 @@ async function main(argv) {
     }
     case "accounts": {
       const r = await call("connection_status", {});
-      return out(r, (r.data.accounts ?? []).map((a) => `  ${rs(a.monthlyCost).padStart(12)}  ${String(a.cloud).padEnd(12)}  ${a.name}  ${a.lastSync?.error || a.lastSync?.status || "not synced yet"}`));
+      return out(r, (r.data.accounts ?? []).map((a) => `  ${rs(a.monthlyCost).padStart(12)}  ${String(a.cloud).padEnd(12)}  ${a.name}  ${a.lastSync?.error || a.lastSync?.status || "not synced yet"}  ${a.id}`));
     }
+    case "attention": {
+      const r = await call("connection_status", { attentionOnly: true });
+      // An older server ignores attentionOnly and lists every account: never read that as "all fine".
+      if (!Number.isFinite(r.data.needAttention)) throw tooOld("the attention list");
+      return out(r, (r.data.accounts ?? []).flatMap((a) => [
+        `  ${a.name}  ${a.cloud}, ${a.environment}, last scan ${a.lastSync?.at ? String(a.lastSync.at).slice(0, 10) : "never"}  ${a.id}`,
+        ...(a.attention ?? []).flatMap((x) => [`    ${x.severity.padEnd(6)}  ${x.what}`, `            Next: ${x.next}`]),
+      ]));
+    }
+    case "capabilities": {
+      const r = await call("cloud_capabilities", { accountId: rest[0] });
+      const line = (label, part) => `    ${label.padEnd(16)}  ${[String(part.status).replaceAll("_", " "), ...(part.notes ?? [])].join(". ")}`;
+      return out(r, (r.data.accounts ?? []).flatMap((a) => [
+        `  ${a.name}  ${a.cloud}  ${a.id}`,
+        line("Billed costs", a.costs),
+        line("Waste checks", a.wasteChecks),
+        line("Security checks", a.securityChecks),
+        line("Fixes", a.fixes),
+        ...(a.fixes.available ?? []).map((f) => `      ${f.label} (${f.risk} risk)`),
+        ...(a.fixes.adviceOnlyForNow ?? []).map((label) => `      ${label} (advice only for now)`),
+      ]));
+    }
+    case "scan":
+      if (!rest[0]) throw new Error("coverops scan <account id>. The ids are at the end of each line of coverops accounts.");
+      return out(await call("start_scan", { accountId: rest[0] }));
     case "forecast": {
       const r = await call("cost_forecast", { days: num(flags, "days", 1) });
       const b = r.data.budget;
