@@ -55,14 +55,62 @@ const version = () => {
 };
 
 // Only these attributes leave the machine: the plan's other values (user data, passwords) never do.
-export const SIZE_ATTRS = ["id", "instance_type", "instance_class", "machine_type", "size", "type", "memory_size", "load_balancer_type", "availability_zone", "region", "location"];
+// The same list as the console's Plan check page (coverops-platform/src/lib/plan-file.ts).
+export const SIZE_ATTRS = [
+  "id", "region", "location", "availability_zone", "zone", "instance_type", "instance_class", "machine_type", "size", "type", "node_type",
+  "engine", "license_model", "multi_az", "allocated_storage", "storage_type", "iops", "memory_size", "load_balancer_type",
+  "num_cache_nodes", "num_cache_clusters", "num_node_groups", "replicas_per_node_group", "number_of_nodes",
+  "billing_mode", "read_capacity", "write_capacity", "capacity_type",
+  "sku", "sku_name", "sku_tier", "storage_account_type", "disk_size_gb", "storage_mb", "vm_size", "node_count", "initial_node_count", "priority",
+  "os_type", "worker_count", "allocation_method", "database_version", "provisioned_iops", "provisioned_throughput", "throughput",
+];
+// Terraform keeps these in a nested block; the first one counts.
+const NESTED = {
+  cluster_config: ["instance_type", "instance_count", "dedicated_master_enabled", "dedicated_master_type", "dedicated_master_count", "warm_enabled"],
+  ebs_options: ["volume_size", "volume_type"],
+  scaling_config: ["desired_size"],
+  settings: ["tier", "edition", "availability_type", "disk_size", "disk_type"],
+  node_config: ["machine_type", "spot", "preemptible"],
+  default_node_pool: ["vm_size", "node_count"],
+  storage: ["size_gb"],
+  root_block_device: ["volume_size", "volume_type", "iops", "throughput"],
+  os_disk: ["storage_account_type", "disk_size_gb"],
+  high_availability: ["mode"],
+};
 
 export function planChanges(plan) {
-  const pick = (o) => (o ? Object.fromEntries(SIZE_ATTRS.filter((k) => o[k] !== undefined && typeof o[k] !== "object").map((k) => [k, o[k]])) : undefined);
+  const plain = (o, keys) => Object.fromEntries(keys.filter((k) => ["string", "number", "boolean"].includes(typeof o[k])).map((k) => [k, o[k]]));
+  const pick = (o) => {
+    if (!o) return undefined;
+    const out = plain(o, SIZE_ATTRS);
+    for (const [block, keys] of Object.entries(NESTED)) if (Array.isArray(o[block]) && o[block][0]) Object.assign(out, plain(o[block][0], keys));
+    // Google nests the boot disk one level deeper, and calls its settings size and type.
+    const boot = o.boot_disk?.[0]?.initialize_params?.[0];
+    if (typeof boot?.size === "number") out.volume_size = boot.size;
+    if (typeof boot?.type === "string") out.volume_type = boot.type;
+    const scheduling = o.scheduling?.[0];
+    if (o.instance_market_options?.[0]?.market_type === "spot" || scheduling?.provisioning_model === "SPOT" || scheduling?.preemptible === true) out.spot = true;
+    if (typeof o.instance_types?.[0] === "string") out.instance_type = o.instance_types[0];
+    return out;
+  };
+  // The data disks written inside an aws_instance, each as a volume of its own.
+  const dataDisks = (c, before, after) => {
+    const read = (v) => new Map((Array.isArray(v?.ebs_block_device) ? v.ebs_block_device : []).map((d, i) => [String(d.device_name ?? i),
+      pick({ id: d.volume_id, type: d.volume_type || "gp2", size: d.volume_size, iops: d.iops, throughput: d.throughput, region: v.region, availability_zone: v.availability_zone })]));
+    const was = read(before), now = read(after);
+    return [...new Set([...was.keys(), ...now.keys()])].flatMap((name) => {
+      const b = was.get(name), a = now.get(name);
+      const actions = b && a ? c.actions : a ? ["create"] : ["delete"];
+      return actions.includes("update") && JSON.stringify(b) === JSON.stringify(a) ? [] : [{ address: `${c.address} disk ${name}`, type: "aws_ebs_volume", actions, before: b, after: a }];
+    });
+  };
   return (plan.resource_changes ?? [])
     // random_* costs nothing, and the id of a random_string is the generated value itself.
     .filter((c) => c.mode !== "data" && !c.type?.startsWith("random_"))
-    .map((c) => ({ address: c.address, type: c.type, actions: c.change?.actions ?? [], before: pick(c.change?.before), after: pick(c.change?.after) }))
+    .flatMap((c) => {
+      const change = { address: c.address, type: c.type, actions: c.change?.actions ?? [], before: pick(c.change?.before), after: pick(c.change?.after) };
+      return c.type === "aws_instance" ? [change, ...dataDisks(change, c.change?.before, c.change?.after)] : [change];
+    })
     .filter((c) => !c.actions.every((a) => a === "no-op" || a === "read"));
 }
 
