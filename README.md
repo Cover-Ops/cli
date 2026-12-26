@@ -17,7 +17,7 @@ coverops plan-check plan.json --max-increase 50000
 ```
 
 `plan.json` is `terraform show -json tfplan`. Only each resource's Terraform address
-(`aws_db_instance.main`), type, actions, id and its size and region attributes are sent
+(`aws_db_instance.main`), type, actions, id, region and the settings that decide its price (size, engine, storage, node count) are sent
 to CoverOps; every other value — passwords, user_data, tags — never leaves the runner.
 `coverops plan-check plan.json --dry-run` prints that payload and calls nothing, so you can
 check it yourself. Sizes your organisation doesn't run yet are reported as unpriced, never guessed.

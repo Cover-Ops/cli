@@ -32,6 +32,13 @@ test("planChanges keeps only size and region attributes, drops data sources and 
   assert.equal(c[0].before, undefined);
 });
 
+test("planChanges reads the nested settings that decide a price, and nothing beside them", () => {
+  const after = (type, values) => planChanges({ resource_changes: [{ address: "x", type, mode: "managed", change: { actions: ["create"], before: null, after: values } }] })[0].after;
+  assert.deepEqual(after("aws_db_instance", { instance_class: "db.r6g.large", engine: "postgres", multi_az: true, password: "SECRET" }), { instance_class: "db.r6g.large", engine: "postgres", multi_az: true });
+  assert.deepEqual(after("google_container_node_pool", { location: "asia-south1", node_config: [{ machine_type: "n2-standard-4", service_account: "SECRET" }] }), { location: "asia-south1", machine_type: "n2-standard-4" });
+  assert.deepEqual(after("aws_eks_node_group", { instance_types: ["m5.large"], scaling_config: [{ desired_size: 3 }] }), { desired_size: 3, instance_type: "m5.large" });
+});
+
 test("planReport fails past the limit", () => {
   const d = { monthlyDelta: { inr: 6000, usd: 70 }, changes: [{ action: "create", address: "aws_instance.a", size: "m6i.large", monthlyDelta: { inr: 6000 }, basis: "average of your 1 m6i.large" }], unpriced: [] };
   assert.equal(planReport(d, 5000).over, true);

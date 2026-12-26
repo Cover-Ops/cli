@@ -55,10 +55,36 @@ const version = () => {
 };
 
 // Only these attributes leave the machine: the plan's other values (user data, passwords) never do.
-export const SIZE_ATTRS = ["id", "instance_type", "instance_class", "machine_type", "size", "type", "memory_size", "load_balancer_type", "availability_zone", "region", "location"];
+// The same list as the console's Plan check page (coverops-platform/src/lib/plan-file.ts).
+export const SIZE_ATTRS = [
+  "id", "region", "location", "availability_zone", "zone", "instance_type", "instance_class", "machine_type", "size", "type", "node_type",
+  "engine", "license_model", "multi_az", "allocated_storage", "storage_type", "iops", "memory_size", "load_balancer_type",
+  "num_cache_nodes", "num_cache_clusters", "num_node_groups", "replicas_per_node_group", "number_of_nodes",
+  "billing_mode", "read_capacity", "write_capacity", "capacity_type",
+  "sku", "sku_name", "sku_tier", "storage_account_type", "disk_size_gb", "storage_mb", "vm_size", "node_count", "initial_node_count", "priority",
+  "os_type", "worker_count", "allocation_method", "database_version",
+];
+// Terraform keeps these in a nested block; the first one counts.
+const NESTED = {
+  cluster_config: ["instance_type", "instance_count", "dedicated_master_enabled", "dedicated_master_type", "dedicated_master_count", "warm_enabled"],
+  ebs_options: ["volume_size", "volume_type"],
+  scaling_config: ["desired_size"],
+  settings: ["tier", "edition", "availability_type", "disk_size", "disk_type"],
+  node_config: ["machine_type", "spot", "preemptible"],
+  default_node_pool: ["vm_size", "node_count"],
+  storage: ["size_gb"],
+  high_availability: ["mode"],
+};
 
 export function planChanges(plan) {
-  const pick = (o) => (o ? Object.fromEntries(SIZE_ATTRS.filter((k) => o[k] !== undefined && typeof o[k] !== "object").map((k) => [k, o[k]])) : undefined);
+  const plain = (o, keys) => Object.fromEntries(keys.filter((k) => ["string", "number", "boolean"].includes(typeof o[k])).map((k) => [k, o[k]]));
+  const pick = (o) => {
+    if (!o) return undefined;
+    const out = plain(o, SIZE_ATTRS);
+    for (const [block, keys] of Object.entries(NESTED)) if (Array.isArray(o[block]) && o[block][0]) Object.assign(out, plain(o[block][0], keys));
+    if (typeof o.instance_types?.[0] === "string") out.instance_type = o.instance_types[0];
+    return out;
+  };
   return (plan.resource_changes ?? [])
     // random_* costs nothing, and the id of a random_string is the generated value itself.
     .filter((c) => c.mode !== "data" && !c.type?.startsWith("random_"))
