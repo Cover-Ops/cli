@@ -39,6 +39,22 @@ test("planChanges reads the nested settings that decide a price, and nothing bes
   assert.deepEqual(after("aws_eks_node_group", { instance_types: ["m5.large"], scaling_config: [{ desired_size: 3 }] }), { desired_size: 3, instance_type: "m5.large" });
 });
 
+test("planChanges reads root disks, data disks and Spot, and nothing beside them", () => {
+  const all = (type, before, after, actions = ["create"]) => planChanges({ resource_changes: [{ address: "x", type, mode: "managed", change: { actions, before, after } }] });
+  const disk = { device_name: "/dev/sdb", volume_type: "gp3", volume_size: 100, kms_key_id: "SECRET" };
+  const server = { instance_type: "m5.large", availability_zone: "ap-south-1a", root_block_device: [{ volume_size: 50, volume_type: "gp3", kms_key_id: "SECRET" }], ebs_block_device: [disk] };
+  const made = all("aws_instance", null, { ...server, instance_market_options: [{ market_type: "spot" }] });
+  assert.deepEqual(made.map((c) => c.after), [
+    { availability_zone: "ap-south-1a", instance_type: "m5.large", volume_size: 50, volume_type: "gp3", spot: true },
+    { availability_zone: "ap-south-1a", size: 100, type: "gp3" },
+  ]);
+  assert.doesNotMatch(JSON.stringify(made), /SECRET/);
+  assert.equal(all("aws_instance", server, server, ["update"]).length, 1, "an unchanged disk is no change");
+  assert.deepEqual(all("aws_instance", server, { ...server, ebs_block_device: [] }, ["update"])[1].actions, ["delete"]);
+  assert.deepEqual(all("google_compute_instance", null, { machine_type: "e2-medium", boot_disk: [{ initialize_params: [{ size: 20, type: "pd-ssd", image: "x" }] }], scheduling: [{ preemptible: true }] })[0].after,
+    { machine_type: "e2-medium", volume_size: 20, volume_type: "pd-ssd", spot: true });
+});
+
 test("planReport fails past the limit", () => {
   const d = { monthlyDelta: { inr: 6000, usd: 70 }, changes: [{ action: "create", address: "aws_instance.a", size: "m6i.large", monthlyDelta: { inr: 6000 }, basis: "average of your 1 m6i.large" }], unpriced: [] };
   assert.equal(planReport(d, 5000).over, true);
