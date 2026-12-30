@@ -13,6 +13,7 @@ coverops proposals --status pending
 coverops attention                 # which connected clouds need attention, and what to do
 coverops capabilities              # what CoverOps can and cannot do on each one
 coverops scan <account id>         # scan one now; ids are in coverops accounts
+coverops history --who asha        # who changed what in your Google Cloud projects
 coverops plan-check plan.json --max-increase 50000
 ```
 

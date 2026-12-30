@@ -301,7 +301,7 @@ test("attention, capabilities and scan print plain lines, and --json gives the r
 test("against a server without the new tools, the new commands say so in one line and exit 2", () =>
   withServer({ connection_status: { accounts: [{ id: "a", cloud: "aws", name: "prod" }] } }, async ({ cli, env }) => {
     env.COVEROPS_KEY = "cov_live_good";
-    for (const argv of [["attention"], ["capabilities"], ["scan", "a"]]) {
+    for (const argv of [["attention"], ["capabilities"], ["scan", "a"], ["history"]]) {
       const r = await cli(argv);
       assert.equal(r.code, 2, r.out);
       assert.match(r.out, /^coverops: this CoverOps server does not have .+ yet\. Run coverops tools to see what it has\.\n$/);
@@ -315,3 +315,23 @@ test("a refusal from the server, such as the switch being off, is shown as it is
     assert.equal(r.code, 2);
     assert.equal(r.out, "coverops: Scan one cloud account now is off. An owner can allow it.\n");
   }));
+
+test("history says who did it and through what, and names a project whose log is not read", () =>
+  withServer(
+    {
+      cloud_history: {
+        events: [
+          { at: "2026-12-30T10:15:00Z", actor: "coverops-writer@p.iam.gserviceaccount.com", via: "asha@example.com", what: "Stopped", resource: "web-1", ok: true, coverops: "approved by Asha", note: "" },
+          { at: "2026-12-30T09:00:00Z", actor: "ravi@example.com", via: "", what: "Deleted", resource: "disk-1", ok: false, coverops: "", note: "" },
+        ],
+        notRead: [{ name: "other", error: "no access", fix: "gcloud run-this" }],
+      },
+    },
+    async ({ cli, seen, env }) => {
+      env.COVEROPS_KEY = "cov_live_good";
+      const r = await cli(["history", "--who", "asha", "--limit", "5"]);
+      assert.equal(r.code, 0, r.out);
+      assert.deepEqual(seen.at(-1).params, { name: "cloud_history", arguments: { who: "asha", limit: 5 } });
+      for (const want of ["2026-12-30 10:15 UTC  Stopped web-1  by asha@example.com (through coverops-writer@p.iam.gserviceaccount.com)", "CoverOps: approved by Asha", "REFUSED OR FAILED: Deleted disk-1  by ravi@example.com", "gcloud run-this"]) assert.ok(r.out.includes(want), want);
+    }
+  ));

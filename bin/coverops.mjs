@@ -26,6 +26,8 @@ const HELP = `coverops: cloud waste and costs from the terminal (nothing here ch
   coverops anomalies [--days N]                       open spend and usage anomalies
   coverops proposals [--status S]                     fixes waiting for approval, applied or rejected
   coverops schedules                                  servers stopped outside working hours
+  coverops history [--who W] [--resource R] [--limit N]
+                                                      who changed what in your Google Cloud projects (owners and admins)
   coverops resource <id>                              one resource with its findings
   coverops tools                                      every tool you can call
   coverops call <tool> ['{"json":"args"}']            call any tool
@@ -163,7 +165,7 @@ ${body}`;
 }
 
 const BOOLEAN = new Set(["json", "mine", "comment", "dry-run", "version", "help"]);
-const FLAGS = new Set([...BOOLEAN, "team", "limit", "by", "max-increase", "days", "status"]);
+const FLAGS = new Set([...BOOLEAN, "team", "limit", "by", "max-increase", "days", "status", "who", "resource"]);
 
 /** A mistyped flag must never be ignored: --max-increse would silently drop the cost gate. */
 export function args(argv) {
@@ -325,6 +327,7 @@ async function main(argv) {
         line("Security checks", a.securityChecks),
         line("Fixes", a.fixes),
         ...(a.fixes.available ?? []).map((f) => `      ${f.label} (${f.risk} risk)`),
+        ...(a.fixes.switchedOff?.length ? [`      ${a.fixes.switchedOff.length} more, switched off until an owner turns them on in the account's settings`] : []),
         ...(a.fixes.adviceOnlyForNow ?? []).map((label) => `      ${label} (advice only for now)`),
       ]));
     }
@@ -364,6 +367,16 @@ async function main(argv) {
       if (!GROUP_BY.includes(by)) throw new Error(`--by ${by} is not one of: ${GROUP_BY.join(", ")}.`);
       const r = await call("cost_breakdown", { groupBy: by });
       return out(r, (r.data.groups ?? []).map((g) => `  ${rs(g.spend ?? g.monthly).padStart(12)}  ${g.name}`));
+    }
+    case "history": {
+      const r = await call("cloud_history", { who: flags.who, resource: flags.resource, limit: num(flags, "limit", 1) ?? 50 });
+      return out(r, [
+        ...(r.data.events ?? []).flatMap((e) => [
+          `  ${String(e.at).slice(0, 16).replace("T", " ")} UTC  ${e.ok ? "" : "REFUSED OR FAILED: "}${e.what} ${e.resource}  by ${e.via ? `${e.via} (through ${e.actor})` : e.actor}`,
+          ...[e.coverops && `CoverOps: ${e.coverops}`, e.note].filter(Boolean).map((x) => `      ${x}`),
+        ]),
+        ...(r.data.notRead ?? []).flatMap((p) => [`  ${p.name}: the audit log is not read. ${p.fix ? "Run this in Cloud Shell:" : p.error}`, ...(p.fix ? [p.fix] : [])]),
+      ]);
     }
     case "resource":
       if (!rest[0]) throw new Error("coverops resource <id>");
