@@ -27,7 +27,7 @@ const HELP = `coverops: cloud waste and costs from the terminal (nothing here ch
   coverops proposals [--status S]                     fixes waiting for approval, applied or rejected
   coverops schedules                                  servers stopped outside working hours
   coverops history [--who W] [--resource R] [--limit N]
-                                                      who changed what in your Google Cloud projects (owners and admins)
+                                                      who changed what in your AWS, Azure and Google Cloud accounts (owners and admins)
   coverops resource <id>                              one resource with its findings
   coverops tools                                      every tool you can call
   coverops call <tool> ['{"json":"args"}']            call any tool
