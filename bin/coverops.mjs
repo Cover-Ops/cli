@@ -17,6 +17,8 @@ const HELP = `coverops: cloud waste and costs from the terminal (nothing here ch
   coverops accounts                                   connected clouds, their last sync and their ids
   coverops attention                                  which connected clouds need attention, and what to do
   coverops capabilities [account id]                  what CoverOps can and cannot do on each connected cloud
+  coverops permissions [account id]                   what CoverOps is not allowed to read; with an id, the command that allows it
+  coverops clients                                    partners: every client's spend, waste and alerts
   coverops scan <account id>                          scan one cloud now (owners and admins, once an owner allows it)
   coverops findings [--team T] [--mine] [--limit N]   what wastes money, biggest first
   coverops savings                                    open and achieved savings
@@ -32,7 +34,7 @@ const HELP = `coverops: cloud waste and costs from the terminal (nothing here ch
   coverops tools                                      every tool you can call
   coverops call <tool> ['{"json":"args"}']            call any tool
   coverops plan-check <plan.json> [--max-increase ₹] [--comment] [--dry-run]
-                                                      monthly cost of a Terraform plan; --comment posts it on the PR
+                                                      monthly cost of a Terraform plan; --comment posts it on the pull or merge request
 
   --json      raw JSON output (no colour or spinners anywhere: every command pipes)
   --dry-run   plan-check only: print what would be sent to CoverOps, call nothing
@@ -139,8 +141,26 @@ export function planReport(d, maxIncrease) {
 const MARKER = "<!-- coverops-plan-check -->";
 const TIMEOUT_MS = 30_000;
 
+/** GitLab: the same, on the merge request. CI_JOB_TOKEN cannot write notes, so it needs a token with the api scope in GITLAB_TOKEN. */
+async function commentOnMr(body, env, http) {
+  const { GITLAB_TOKEN: token, CI_API_V4_URL: api, CI_MERGE_REQUEST_PROJECT_ID: project, CI_MERGE_REQUEST_IID: mr } = env;
+  if (!mr) return "skipped: not a merge request pipeline";
+  if (!token || !api || !project) return "skipped: set GITLAB_TOKEN, a project access token with the api scope";
+  const notes = `${api}/projects/${encodeURIComponent(project)}/merge_requests/${mr}/notes`;
+  const send = (url, init) => http(url, { headers: { "private-token": token, "content-type": "application/json" }, signal: AbortSignal.timeout(TIMEOUT_MS), ...init });
+  try {
+    const list = await send(`${notes}?per_page=100`);
+    const mine = list.ok ? (await list.json()).find((n) => typeof n.body === "string" && n.body.startsWith(MARKER)) : undefined;
+    const res = await send(mine ? `${notes}/${mine.id}` : notes, { method: mine ? "PUT" : "POST", body: JSON.stringify({ body: `${MARKER}\n${body}` }) });
+    return res.ok ? (mine ? "updated" : "posted") : `failed: GitLab answered ${res.status} (GITLAB_TOKEN needs the api scope)`;
+  } catch (e) {
+    return `failed: ${e.name === "TimeoutError" ? `GitLab did not answer within ${TIMEOUT_MS / 1000}s` : e.message}`;
+  }
+}
+
 /** Post the report on the pull request, or update the one this check posted before. */
 export async function commentOnPr(body, env = process.env, http = fetch) {
+  if (env.GITLAB_CI) return commentOnMr(body, env, http);
   const token = env.GITHUB_TOKEN;
   const repo = env.GITHUB_REPOSITORY;
   const event = env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")) : null;
@@ -352,6 +372,18 @@ async function main(argv) {
       const r = await call("list_proposals", { status: flags.status, limit: num(flags, "limit", 1) ?? 20 });
       return out(r, (r.data.proposals ?? []).map((p) => `  ${rs(p.saving).padStart(12)}  ${p.status.padEnd(11)}  ${p.title}  ${p.link}`));
     }
+    case "permissions": {
+      const r = await call("missing_permissions", { accountId: rest[0] });
+      return out(r, (r.data.accounts ?? []).flatMap((a) => [
+        `  ${a.name} (${a.provider})  ${a.accountId}${a.missing.length ? "" : "  nothing missing"}`,
+        ...a.missing.map((m) => `      ${m.permission}  ${m.why}${m.blockedBy === "organisation" ? " Blocked by your organisation's own policy." : ""}`),
+        ...(a.fix ? ["", "  Run this in your own cloud shell. CoverOps cannot run it for you:", "", a.fix] : []),
+      ]));
+    }
+    case "clients": {
+      const r = await call("clients_overview", {});
+      return out(r, (r.data.clients ?? []).map((c) => `  ${rs(c.waste).padStart(12)} of ${rs(c.spend).padStart(12)}  ${c.name}${[c.waitingForApproval && `${c.waitingForApproval} to approve`, c.seriousRisks && `${c.seriousRisks} serious risks`, c.failingScans && `${c.failingScans} failing scans`, c.creditsStopOn && `credits stop ${c.creditsStopOn}`].filter(Boolean).map((x) => `  ${x}`).join("")}`));
+    }
     case "schedules": {
       const r = await call("list_schedules", {});
       return out(r, (r.data.schedules ?? []).map((s) => `  ${rs(s.saving).padStart(12)}  ${s.resource_name}`));
@@ -409,7 +441,7 @@ async function main(argv) {
       if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
       console.log(flags.json ? JSON.stringify(r.data, null, 2) : text);
       if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `monthly-delta-inr=${r.data.monthlyDelta?.inr ?? 0}\n`);
-      if (flags.comment) console.error(`coverops: pull-request comment ${await commentOnPr(text)}`);
+      if (flags.comment) console.error(`coverops: ${process.env.GITLAB_CI ? "merge" : "pull"}-request comment ${await commentOnPr(text)}`);
       if (over) process.exitCode = 1;
       return;
     }

@@ -83,6 +83,24 @@ test("commentOnPr posts once, then updates its own comment", async () => {
   assert.match(await commentOnPr("hi", {}, http), /skipped/);
 });
 
+test("on GitLab the report goes on the merge request, once, and says what is missing", async () => {
+  const env = { GITLAB_CI: "true", GITLAB_TOKEN: "t", CI_API_V4_URL: "https://gitlab.example/api/v4", CI_MERGE_REQUEST_PROJECT_ID: "12", CI_MERGE_REQUEST_IID: "3" };
+  const calls = [];
+  let existing = [];
+  const http = async (url, init = {}) => {
+    calls.push([init.method ?? "GET", url]);
+    return { ok: true, json: async () => existing };
+  };
+  const notes = "https://gitlab.example/api/v4/projects/12/merge_requests/3/notes";
+  assert.equal(await commentOnPr("hi", env, http), "posted");
+  assert.deepEqual(calls[1], ["POST", notes]);
+  existing = [{ id: 9, body: "<!-- coverops-plan-check -->\nold" }];
+  assert.equal(await commentOnPr("hi", env, http), "updated");
+  assert.deepEqual(calls.at(-1), ["PUT", `${notes}/9`]);
+  assert.match(await commentOnPr("hi", { ...env, GITLAB_TOKEN: "" }, http), /GITLAB_TOKEN/);
+  assert.match(await commentOnPr("hi", { ...env, CI_MERGE_REQUEST_IID: "" }, http), /not a merge request/);
+});
+
 test("plan-check obeys the organisation's cost gate when no --max-increase is given", () => {
   const d = { monthlyDelta: { inr: 5000 }, changes: [], unpriced: [], gate: { limitInr: 1000, increaseInr: 5000, pass: false } };
   assert.equal(planReport(d).over, true);
