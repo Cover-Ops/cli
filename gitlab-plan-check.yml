@@ -1,0 +1,24 @@
+# CoverOps plan check for GitLab: the monthly cost of a Terraform plan, as a note on the merge request.
+#
+#   include:
+#     - remote: https://raw.githubusercontent.com/Cover-Ops/cli/v1/gitlab-plan-check.yml
+#
+#   coverops-plan-check:
+#     needs: [plan]                    # your job that saves plan.json as an artifact
+#     variables:
+#       COVEROPS_PLAN: plan.json
+#       COVEROPS_MAX_INCREASE: "50000" # optional: fail past this many rupees a month
+#
+# CI/CD variables to add (masked): COVEROPS_KEY, from CoverOps → Settings → AI tools, and
+# GITLAB_TOKEN, a project access token with the api scope. Without GITLAB_TOKEN the table stays in the job log.
+coverops-plan-check:
+  stage: test
+  image: node:22-alpine
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  variables:
+    COVEROPS_PLAN: plan.json
+    COVEROPS_MAX_INCREASE: ""
+  script:
+    - wget -qO /tmp/coverops.mjs https://raw.githubusercontent.com/Cover-Ops/cli/v1/bin/coverops.mjs
+    - node /tmp/coverops.mjs plan-check "$COVEROPS_PLAN" ${COVEROPS_MAX_INCREASE:+--max-increase "$COVEROPS_MAX_INCREASE"} --comment

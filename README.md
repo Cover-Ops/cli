@@ -14,6 +14,8 @@ coverops attention                 # which connected clouds need attention, and 
 coverops capabilities              # what CoverOps can and cannot do on each one
 coverops scan <account id>         # scan one now; ids are in coverops accounts
 coverops history --who asha        # who changed what in your AWS, Azure and Google Cloud accounts
+coverops permissions               # which reads your cloud refused, and the line that allows them
+coverops clients                   # partners: every client's spend and waste in one answer
 coverops plan-check plan.json --max-increase 50000
 ```
 
@@ -51,6 +53,22 @@ steps:
 
 The table goes to the job summary and a pull-request comment (updated on each push; `comment: "false"` turns it off); `monthly-delta-inr` is an output.
 Sizes your organisation doesn't run are priced at on-demand list price when CoverOps knows it.
+
+## GitLab CI
+
+Save the plan as `plan.json` in your own job, then:
+
+```yaml
+include:
+  - remote: https://raw.githubusercontent.com/Cover-Ops/cli/v1/gitlab-plan-check.yml
+
+coverops-plan-check:
+  needs: [plan]
+  variables:
+    COVEROPS_MAX_INCREASE: "50000"   # optional
+```
+
+Add two masked CI/CD variables: `COVEROPS_KEY`, and `GITLAB_TOKEN`, a project access token with the `api` scope, which writes the table on the merge request. Without `GITLAB_TOKEN` the table stays in the job log.
 
 ## License
 
